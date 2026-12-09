@@ -134,7 +134,7 @@ jobs:
           # entries at all). Restore it, or only the unconditional elliptic/
           # objects build and vmlinux fails to link (undefined afe_start_pseudo
           # _port & co).
-          { printf 'ifeq (\$(CONFIG_ARCH_SDM845), y)\ninclude \$(srctree)/techpack/audio/config/sdm845auto.conf\nexport\nendif\n\nLINUXINCLUDE    += -include \$(srctree)/techpack/audio/config/sdm845autoconf.h\n\n'; cat ~/kernel_src/techpack/audio/Makefile; } > /tmp/audio.mk
+          { printf 'ifeq ($(CONFIG_ARCH_SDM845), y)\ninclude $(srctree)/techpack/audio/config/sdm845auto.conf\nexport\nendif\n\nLINUXINCLUDE    += -include $(srctree)/techpack/audio/config/sdm845autoconf.h\n\n'; cat ~/kernel_src/techpack/audio/Makefile; } > /tmp/audio.mk
           grep -q "sdm845auto.conf" ~/kernel_src/techpack/audio/Makefile || cp /tmp/audio.mk ~/kernel_src/techpack/audio/Makefile
           grep -n "sdm845auto\.conf\|autoconf\.h" ~/kernel_src/techpack/audio/Makefile
           ls ~/kernel_src/techpack
