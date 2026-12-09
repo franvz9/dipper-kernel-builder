@@ -1,9 +1,6 @@
 name: Build Dipper Kernel 4.9 with Droidspaces
 
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
     inputs:
       kernel_branch:
