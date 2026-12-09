@@ -193,3 +193,5 @@ d2l0aCBvcGVuKCdsaWIvc3RyaW5nLmMnLCAncicpIGFzIGY6CiAgICBjb250ZW50ID0gZi5yZWFkKCkK
           name: dipper-kernel-config
           path: ~/output/kernel.config
           retention-days: 30
+
+# re-register dispatch trigger (fork of Frrostless/dipper-kernel-builder)
