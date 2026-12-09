@@ -138,13 +138,10 @@ jobs:
           sed -i 's/^CONFIG_LOCALVERSION_AUTO=.*/CONFIG_LOCALVERSION_AUTO=n/' arch/arm64/configs/dipper_user_defconfig
           grep -q '^CONFIG_LOCALVERSION=' arch/arm64/configs/dipper_user_defconfig || echo 'CONFIG_LOCALVERSION="-perf-g10af704"' >> arch/arm64/configs/dipper_user_defconfig
           grep -q '^CONFIG_LOCALVERSION_AUTO=' arch/arm64/configs/dipper_user_defconfig || echo 'CONFIG_LOCALVERSION_AUTO=n' >> arch/arm64/configs/dipper_user_defconfig
+          grep 'CONFIG_LOCALVERSION' arch/arm64/configs/dipper_user_defconfig
           # Downgrade symbol-CRC mismatch from fatal to warning so vendor modules load
-          before=$(grep -c 'bad_version' kernel/module.c)
-          perl -0777 -pi -e 's/(bad_version:\n\t)return 0;/$1return 1;/' kernel/module.c
-          after=$(grep -A1 'bad_version:' kernel/module.c | grep -c 'return 1;')
-          echo "bad_version found: $before, patched to return 1: $after"
-          if [ "$after" -lt 1 ]; then echo "CRC patch failed"; exit 1; fi
-
+          echo 'aW1wb3J0IHN5cwpwYXRoID0gc3lzLmFyZ3ZbMV0Kd2l0aCBvcGVuKHBhdGgpIGFzIGY6CiAgICBsaW5lcyA9IGYucmVhZCgpLnNwbGl0KCdcbicpCnRyeToKICAgIGlkeCA9IGxpbmVzLmluZGV4KCdiYWRfdmVyc2lvbjonKQpleGNlcHQgVmFsdWVFcnJvcjoKICAgIHN5cy5leGl0KCdQQVRDSCBGQUlMOiBiYWRfdmVyc2lvbiBsYWJlbCBub3QgZm91bmQnKQpmb3IgaSBpbiByYW5nZShpZHggKyAxLCBsZW4obGluZXMpKToKICAgIGlmIGxpbmVzW2ldLnN0cmlwKCkgPT0gJ3JldHVybiAwOyc6CiAgICAgICAgbGluZXNbaV0gPSBsaW5lc1tpXS5yZXBsYWNlKCdyZXR1cm4gMDsnLCAncmV0dXJuIDE7JykKICAgICAgICB3aXRoIG9wZW4ocGF0aCwgJ3cnKSBhcyBmOgogICAgICAgICAgICBmLndyaXRlKCdcbicuam9pbihsaW5lcykpCiAgICAgICAgcHJpbnQoZidwYXRjaGVkIGtlcm5lbC9tb2R1bGUuYyBsaW5lIHtpKzF9OiByZXR1cm4gMCAtPiByZXR1cm4gMScpCiAgICAgICAgc3lzLmV4aXQoMCkKc3lzLmV4aXQoJ1BBVENIIEZBSUw6IHJldHVybiAwIG5vdCBmb3VuZCBhZnRlciBiYWRfdmVyc2lvbicpCg==' | base64 -d > /tmp/fix_crc.py
+          python3 /tmp/fix_crc.py kernel/module.c
       - name: Copy config fragments
         run: |
           cd ~/kernel_src
