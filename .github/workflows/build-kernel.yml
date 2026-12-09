@@ -109,20 +109,24 @@ jobs:
       - name: Add audio techpack
         if: inputs.with_audio
         env:
-          AUDIO_COMMIT: 760a09a
+          AUDIO_COMMIT: 7b62b68
         run: |
           # The published Q tree ships only techpack/stub, while the shipped kernel
           # has all of techpack/audio built in: the codecs and the machine driver are
           # the vendor modules in /vendor/lib/modules, everything under them (apr,
           # q6core, audio_notifier, afe, SoundWire core, ...) is in the kernel.
-          # The P branch of the same device still publishes it, and its
-          # config/sdm845auto.conf splits built-in / module the same way.
-          git clone --depth 1 --filter=blob:none --sparse -b dipper-p-oss \
-            https://github.com/MiCode/Xiaomi_Kernel_OpenSource.git ~/audio_src
+          # The vendor machine driver (snd-soc-sdm845.ko) registers frontend DAIs
+          # MultiMedia1-22 plus 28/29; the P-branch techpack only reaches 20 and the
+          # sound card never registers. The NGK q-caf tree publishes the Q-era
+          # techpack with the full FE list; its config/sdm845auto.conf splits
+          # built-in / module identically to the P one (30 y / 13 m, only two
+          # TAS lines swapped).
+          git clone --depth 1 --filter=blob:none --sparse -b q-caf \
+            https://github.com/Pierre2324/NGK_android_kernel_xiaomi_sdm845.git ~/audio_src
           git -C ~/audio_src sparse-checkout set techpack/audio
           got=$(git -C ~/audio_src rev-parse --short=7 HEAD)
           echo "audio techpack commit: $got"
-          [ "$got" = "$AUDIO_COMMIT" ] || { echo "dipper-p-oss moved on ($AUDIO_COMMIT expected): review before building"; exit 1; }
+          [ "$got" = "$AUDIO_COMMIT" ] || { echo "NGK q-caf moved on ($AUDIO_COMMIT expected): review before building"; exit 1; }
           cp -r ~/audio_src/techpack/audio ~/kernel_src/techpack/audio
           ls ~/kernel_src/techpack
 
