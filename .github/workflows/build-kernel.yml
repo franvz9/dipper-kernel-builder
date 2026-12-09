@@ -128,6 +128,15 @@ jobs:
           echo "audio techpack commit: $got"
           [ "$got" = "$AUDIO_COMMIT" ] || { echo "NGK q-caf moved on ($AUDIO_COMMIT expected): review before building"; exit 1; }
           cp -r ~/audio_src/techpack/audio ~/kernel_src/techpack/audio
+          # The NGK tree dropped the auto.conf include the P techpack had in its
+          # Makefile (it relies on its own defconfig carrying the audio options,
+          # while this build uses the shipped kernel's config, which has no audio
+          # entries at all). Restore it, or only the unconditional elliptic/
+          # objects build and vmlinux fails to link (undefined afe_start_pseudo
+          # _port & co).
+          { printf 'ifeq (\$(CONFIG_ARCH_SDM845), y)\ninclude \$(srctree)/techpack/audio/config/sdm845auto.conf\nexport\nendif\n\nLINUXINCLUDE    += -include \$(srctree)/techpack/audio/config/sdm845autoconf.h\n\n'; cat ~/kernel_src/techpack/audio/Makefile; } > /tmp/audio.mk
+          grep -q "sdm845auto.conf" ~/kernel_src/techpack/audio/Makefile || cp /tmp/audio.mk ~/kernel_src/techpack/audio/Makefile
+          grep -n "sdm845auto\.conf\|autoconf\.h" ~/kernel_src/techpack/audio/Makefile
           ls ~/kernel_src/techpack
 
       - name: Apply source patches
