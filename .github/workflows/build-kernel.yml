@@ -161,6 +161,7 @@ jobs:
                | grep -E '^[<>]' || echo "(none)"
 
       - name: Build kernel
+        id: build
         run: |
           cd ~/kernel_src
           export PATH="$HOME/toolchains/aarch64-linaro-7.5/bin:$HOME/toolchains/proton-12/bin:$PATH"
@@ -186,8 +187,8 @@ jobs:
           # A LOCALVERSION that is set but empty skips that path.
           export LOCALVERSION=
 
-          echo "=== Building $(make "${build_options[@]}" kernelrelease | tail -1) ==="
           make "${build_options[@]}" Image
+          echo "=== Built $(sed -n 's/^#define UTS_RELEASE "\(.*\)"$/\1/p' out/include/generated/utsrelease.h) ==="
 
           mkdir -p ~/output
           cp out/arch/arm64/boot/Image ~/output/
@@ -201,10 +202,11 @@ jobs:
           cd ~/kernel_src
           export PATH="$HOME/toolchains/aarch64-linaro-7.5/bin:$HOME/toolchains/proton-12/bin:$PATH"
           missing=
-          build_options=(ARCH=arm64 HOSTCC=gcc CROSS_COMPILE=aarch64-linux-gnu- O="$HOME/kernel_src/out")
 
           release=$(sed -n 's/^#define UTS_RELEASE "\(.*\)"$/\1/p' out/include/generated/utsrelease.h)
-          expected="$(make "${build_options[@]}" kernelversion | tail -1)$VENDOR_LOCALVERSION"
+          # Read the version from the Makefile: 'make kernelversion' under O=
+          # also prints the sub-make's "Leaving directory" line, which tail -1 caught.
+          expected="$(grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL) ' Makefile | awk '{print $3}' | paste -sd. -)$VENDOR_LOCALVERSION"
           echo "=== release: $release (vendor: $expected) ==="
           [ "$release" = "$expected" ] || { echo "release string differs from vendor"; missing=1; }
 
@@ -223,6 +225,8 @@ jobs:
           [ -z "$missing" ] || { echo "verification failed"; exit 1; }
 
       - name: Upload artifacts
+        # A kernel that fails verification is still worth comparing against.
+        if: always() && steps.build.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: dipper-${{ matrix.target }}
