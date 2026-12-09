@@ -130,6 +130,21 @@ jobs:
           printf '%s' 'd2l0aCBvcGVuKCdsaWIvc3RyaW5nLmMnLCAncicpIGFzIGY6CiAgICBjb250ZW50ID0gZi5yZWFkKCkKZnVuYyA9ICcnJwpjaGFyICpzdHBjcHkoY2hhciAqZGVzdCwgY29uc3QgY2hhciAqc3JjKQp7Cgl3aGlsZSAoKCpkZXN0KysgPSAqc3JjKyspICE9ICdcMCcpCgkJLyogbm90aGluZyAqLzsKCXJldHVybiAtLWRlc3Q7Cn0KRVhQT1JUX1NZTUJPTChzdHBjcHkpOwonJycKY29udGVudCA9IGNvbnRlbnQucmVwbGFjZSgnRVhQT1JUX1NZTUJPTChzdHJjcHkpOycsICdFWFBPUlRfU1lNQk9MKHN0cmNweSk7JyArIGZ1bmMpCndpdGggb3BlbignbGliL3N0cmluZy5jJywgJ3cnKSBhcyBmOgogICAgZi53cml0ZShjb250ZW50KQ==' | base64 -d > /tmp/add_stpcpy.py
           python3 /tmp/add_stpcpy.py
 
+      - name: Vendor module compatibility fix
+        run: |
+          cd ~/kernel_src
+          # Align vermagic with Mi 8 Q vendor modules (4.9.186-perf-g10af704)
+          sed -i 's/^CONFIG_LOCALVERSION=.*/CONFIG_LOCALVERSION="-perf-g10af704"/' arch/arm64/configs/dipper_user_defconfig
+          sed -i 's/^CONFIG_LOCALVERSION_AUTO=.*/CONFIG_LOCALVERSION_AUTO=n/' arch/arm64/configs/dipper_user_defconfig
+          grep -q '^CONFIG_LOCALVERSION=' arch/arm64/configs/dipper_user_defconfig || echo 'CONFIG_LOCALVERSION="-perf-g10af704"' >> arch/arm64/configs/dipper_user_defconfig
+          grep -q '^CONFIG_LOCALVERSION_AUTO=' arch/arm64/configs/dipper_user_defconfig || echo 'CONFIG_LOCALVERSION_AUTO=n' >> arch/arm64/configs/dipper_user_defconfig
+          # Downgrade symbol-CRC mismatch from fatal to warning so vendor modules load
+          before=$(grep -c 'bad_version' kernel/module.c)
+          perl -0777 -pi -e 's/(bad_version:\n\t)return 0;/$1return 1;/' kernel/module.c
+          after=$(grep -A1 'bad_version:' kernel/module.c | grep -c 'return 1;')
+          echo "bad_version found: $before, patched to return 1: $after"
+          if [ "$after" -lt 1 ]; then echo "CRC patch failed"; exit 1; fi
+
       - name: Copy config fragments
         run: |
           cd ~/kernel_src
