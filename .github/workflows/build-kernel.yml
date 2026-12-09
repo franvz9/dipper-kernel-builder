@@ -221,8 +221,9 @@ jobs:
               build_options+=(CROSS_COMPILE=aarch64-linux-gnu- LD=aarch64-linux-gnu-ld CC=aarch64-linux-gnu-gcc)
               ;;
             gcc49)
-              # the compiler and the binutils of the vendor build
-              build_options+=(CROSS_COMPILE=aarch64-linux-android-)
+              # the compiler and the binutils of the vendor build; CC given
+              # explicitly, else the tree's Python 2 gcc-wrapper.py is in front
+              build_options+=(CROSS_COMPILE=aarch64-linux-android- CC=aarch64-linux-android-gcc)
               ;;
           esac
 
