@@ -142,9 +142,7 @@ jobs:
           # Downgrade symbol-CRC mismatch from fatal to warning so vendor modules load
           echo 'aW1wb3J0IHN5cwpwYXRoID0gc3lzLmFyZ3ZbMV0Kd2l0aCBvcGVuKHBhdGgpIGFzIGY6CiAgICBsaW5lcyA9IGYucmVhZCgpLnNwbGl0KCdcbicpCnRyeToKICAgIGlkeCA9IGxpbmVzLmluZGV4KCdiYWRfdmVyc2lvbjonKQpleGNlcHQgVmFsdWVFcnJvcjoKICAgIHN5cy5leGl0KCdQQVRDSCBGQUlMOiBiYWRfdmVyc2lvbiBsYWJlbCBub3QgZm91bmQnKQpmb3IgaSBpbiByYW5nZShpZHggKyAxLCBsZW4obGluZXMpKToKICAgIGlmIGxpbmVzW2ldLnN0cmlwKCkgPT0gJ3JldHVybiAwOyc6CiAgICAgICAgbGluZXNbaV0gPSBsaW5lc1tpXS5yZXBsYWNlKCdyZXR1cm4gMDsnLCAncmV0dXJuIDE7JykKICAgICAgICB3aXRoIG9wZW4ocGF0aCwgJ3cnKSBhcyBmOgogICAgICAgICAgICBmLndyaXRlKCdcbicuam9pbihsaW5lcykpCiAgICAgICAgcHJpbnQoZidwYXRjaGVkIGtlcm5lbC9tb2R1bGUuYyBsaW5lIHtpKzF9OiByZXR1cm4gMCAtPiByZXR1cm4gMScpCiAgICAgICAgc3lzLmV4aXQoMCkKc3lzLmV4aXQoJ1BBVENIIEZBSUw6IHJldHVybiAwIG5vdCBmb3VuZCBhZnRlciBiYWRfdmVyc2lvbicpCg==' | base64 -d > /tmp/fix_crc.py
           python3 /tmp/fix_crc.py kernel/module.c
-          # Export __stack_chk_fail/__stack_chk_guard for vendor modules
-          sed -i 's/^# CONFIG_CC_STACKPROTECTOR.*/CONFIG_CC_STACKPROTECTOR=y/' arch/arm64/configs/dipper_user_defconfig
-          grep -q '^CONFIG_CC_STACKPROTECTOR=y' arch/arm64/configs/dipper_user_defconfig || echo 'CONFIG_CC_STACKPROTECTOR=y' >> arch/arm64/configs/dipper_user_defconfig
+          
           # Commit all changes so setlocalversion does not append a dirty '+' to the vermagic
           git add -A
           git -c user.name=builder -c user.email=builder@local commit -q -m "vendor compat patches" || true
@@ -165,6 +163,10 @@ jobs:
           export PATH="$HOME/toolchains/aarch64-linaro-7.5/bin:$HOME/toolchains/proton-12/bin:$HOME/toolchains:$PATH"
           export LD_LIBRARY_PATH="$HOME/toolchains/proton-12/lib:$HOME/toolchains/proton-12/lib64:${LD_LIBRARY_PATH:-}"
 
+          # Shallow clone has no tags, so setlocalversion would append '+' to the
+          # release string. An empty LOCALVERSION (set, but empty) skips that path.
+          export LOCALVERSION=
+
           # Remove Proton Clang's 'as' to force Clang integrated assembler
           rm -f ~/toolchains/proton-12/bin/as
 
@@ -184,6 +186,7 @@ jobs:
 
           echo "=== Running olddefconfig ==="
           make "${BUILD_OPTIONS[@]}" olddefconfig
+          echo "=== Stack protector: $(grep -E 'CONFIG_CC_STACKPROTECTOR' out/.config | tr '\n' ' ')"
 
           echo "=== Kernel version: $(make "${BUILD_OPTIONS[@]}" kernelversion) ==="
           echo "=== Compiling with $(nproc) threads ==="
@@ -196,6 +199,41 @@ jobs:
 
           echo "=== Build complete ==="
           ls -lh ~/output/
+
+      - name: Verify vendor module prerequisites
+        run: |
+          cd ~/kernel_src
+          export PATH="$HOME/toolchains/aarch64-linaro-7.5/bin:$HOME/toolchains/proton-12/bin:$PATH"
+          missing=
+          echo "=== release string ==="
+          cat out/include/generated/utsrelease.h
+          echo "=== stack protector ==="
+          grep -E 'CONFIG_CC_STACKPROTECTOR' out/.config
+          if ! grep -q '^CONFIG_CC_STACKPROTECTOR_STRONG=y$' out/.config; then
+            echo "stack protector is not STRONG"; missing=1
+          fi
+          echo "=== module loader CRC patch ==="
+          grep -A3 '^bad_version:' kernel/module.c
+          echo "=== exports needed by vendor modules ==="
+          aarch64-linux-gnu-nm out/vmlinux > ~/vmlinux.nm 2>/dev/null || llvm-nm out/vmlinux > ~/vmlinux.nm
+          wc -l ~/vmlinux.nm
+          for sym in __stack_chk_fail __stack_chk_guard; do
+            if grep -q "__ksymtab_${sym}\$" ~/vmlinux.nm; then
+              echo "exported: $sym"
+            else
+              echo "NOT EXPORTED: $sym"; missing=1
+            fi
+          done
+          if [ -n "$missing" ]; then echo "vendor module prerequisites not met"; exit 1; fi
+          cp out/System.map ~/output/
+
+      - name: Upload System.map
+        uses: actions/upload-artifact@v4
+        with:
+          name: dipper-kernel-sysmap
+          path: ~/output/System.map
+          retention-days: 30
+
 
       - name: Upload kernel Image
         uses: actions/upload-artifact@v4
