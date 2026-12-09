@@ -12,30 +12,47 @@ on:
           - dipper-o-oss
           - dipper-p-oss
           - dipper-q-oss
-      defconfig:
-        description: 'Defconfig name'
+      targets:
+        description: >-
+          JSON list of <profile>-<compiler> to build in parallel.
+          profile: stock (shipped config only) | droidspaces (shipped config + Droidspaces options).
+          compiler: gcc (same family as the vendor kernel) | clang.
         required: false
-        default: 'dipper_user_defconfig'
+        default: '["droidspaces-gcc"]'
         type: string
-      menustuff:
-        description: 'Disable menuconfig (always yes)'
-        required: false
-        default: 'true'
-        type: boolean
 
 env:
   KBUILD_BUILD_USER: github-actions
   KERNEL_BRANCH: ${{ inputs.kernel_branch || 'dipper-q-oss' }}
-  DEFCONFIG: ${{ inputs.defconfig || 'dipper_user_defconfig' }}
+  # CONFIG_LOCALVERSION of the vendor kernel. Its modules carry the resulting
+  # release string in their vermagic, so a kernel meant to load them must match it.
+  VENDOR_LOCALVERSION: -perf-g10af704
 
 jobs:
   build:
     runs-on: ubuntu-22.04
     timeout-minutes: 120
+    strategy:
+      # A failing candidate must not cancel the reference builds it is compared with.
+      fail-fast: false
+      matrix:
+        target: ${{ fromJson(inputs.targets || '["droidspaces-gcc"]') }}
 
     steps:
       - name: Checkout this repo
         uses: actions/checkout@v4
+
+      - name: Resolve target
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          profile="${TARGET%%-*}"
+          kcc="${TARGET##*-}"
+          case "$profile" in stock|droidspaces) ;; *) echo "unknown profile: $profile"; exit 1;; esac
+          case "$kcc" in gcc|clang) ;; *) echo "unknown compiler: $kcc"; exit 1;; esac
+          echo "PROFILE=$profile" >> "$GITHUB_ENV"
+          echo "KCC=$kcc" >> "$GITHUB_ENV"
+          echo "profile=$profile compiler=$kcc"
 
       - name: Install build dependencies
         run: |
@@ -47,211 +64,165 @@ jobs:
             jq wget
 
       - name: Setup Proton Clang 12
+        if: endsWith(matrix.target, 'clang')
         run: |
           mkdir -p ~/toolchains
-          cd ~/toolchains
-          git clone --depth=1 https://github.com/ravindu644/proton-12.git proton-12
+          git clone --depth=1 https://github.com/ravindu644/proton-12.git ~/toolchains/proton-12
           echo "Proton Clang version:"
           ~/toolchains/proton-12/bin/clang --version | head -1
 
       - name: Setup Linaro GCC 7.5
         run: |
-          cd ~/toolchains
-          curl -Lf -o linaro.tar.xz \
+          mkdir -p ~/toolchains/aarch64-linaro-7.5
+          curl -Lf -o /tmp/linaro.tar.xz \
             "https://github.com/ravindu644/Android-Kernel-Tutorials/releases/download/toolchains/linaro-aarch64-7.5.tar.xz"
-          mkdir -p aarch64-linaro-7.5
-          tar -xJf linaro.tar.xz -C aarch64-linaro-7.5 --strip-components=1
-          rm linaro.tar.xz
+          tar -xJf /tmp/linaro.tar.xz -C ~/toolchains/aarch64-linaro-7.5 --strip-components=1
           echo "Linaro GCC version:"
           ~/toolchains/aarch64-linaro-7.5/bin/aarch64-linux-gnu-gcc --version | head -1
 
-      - name: Setup magiskboot
-        continue-on-error: true
-        run: |
-          cd ~/toolchains
-          MAGISK_URL=$(curl -sL https://api.github.com/repos/topjohnwu/Magisk/releases/latest \
-            | jq -r '.assets[] | select(.name | test("Magisk-v.*\\.apk$")) | .browser_download_url' \
-            | head -1)
-          echo "Magisk URL: $MAGISK_URL"
-          if [ -z "$MAGISK_URL" ]; then
-            echo "WARNING: Could not find Magisk APK URL. magiskboot will not be available."
-            exit 0
-          fi
-          curl -Lf -o /tmp/magisk.apk "$MAGISK_URL" || { echo "WARNING: Magisk download failed."; exit 0; }
-          cd /tmp && unzip -o magisk.apk "lib/x86_64/libmagiskboot.so" || { echo "WARNING: libmagiskboot.so not found in APK."; exit 0; }
-          cp lib/x86_64/libmagiskboot.so ~/toolchains/magiskboot || { echo "WARNING: Failed to copy magiskboot."; exit 0; }
-          chmod +x ~/toolchains/magiskboot
-          rm -rf /tmp/magisk.apk /tmp/lib
-
-      - name: Clone Xiaomi Mi 8 kernel source
+      - name: Clone Xiaomi kernel source
         run: |
           git clone --depth=1 -b "$KERNEL_BRANCH" \
             https://github.com/MiCode/Xiaomi_Kernel_OpenSource.git ~/kernel_src
-          cd ~/kernel_src
-          echo "Kernel version: $(make kernelversion 2>/dev/null || cat Makefile | head -5)"
-          echo "Defconfig: $DEFCONFIG"
+          echo "Kernel version: $(make -C ~/kernel_src kernelrelease 2>/dev/null | tail -1)"
 
-      - name: Download and apply patches
+      - name: Apply source patches
         run: |
           cd ~/kernel_src
-          mkdir -p ~/patches
+          apply_patch() {
+            local url="$1" dst="$2"
+            curl -Lf -o "$dst" "$url" || { echo "  download failed: $dst"; return 1; }
+            if patch -p1 --dry-run < "$dst" >/dev/null 2>&1; then
+              patch -p1 < "$dst"
+            else
+              echo "  not applicable: $dst"
+              return 1
+            fi
+          }
 
-          # Droidspaces non-GKI patches
+          FIX_BASE="https://raw.githubusercontent.com/ravindu644/Android-Kernel-Tutorials/main/patches"
           DROID_BASE="https://raw.githubusercontent.com/ravindu644/Droidspaces-OSS/main/Documentation/resources/kernel-patches/non-GKI"
 
-          curl -Lf -o ~/patches/droid_01.patch "$DROID_BASE/01.fix_kernel_panic_in_xt_qtaguid.patch" 2>/dev/null || true
-          curl -Lf -o ~/patches/droid_02.patch "$DROID_BASE/02.fix_restore%20cgroup%20file%20prefix%20handling%20.patch" 2>/dev/null || true
+          # Host tool only: dtc-lexer does not build with bison 3.x.
+          apply_patch "$FIX_BASE/018.yylloc.patch" /tmp/018.yylloc.patch
 
-          for p in ~/patches/droid_*.patch; do
-            [ -f "$p" ] || continue
-            echo "Applying: $p"
-            patch -p1 --dry-run < "$p" 2>/dev/null && patch -p1 < "$p" \
-              || echo "  Patch $p skipped (already applied or not applicable)"
-          done
+          if [ "$PROFILE" = droidspaces ]; then
+            apply_patch "$DROID_BASE/01.fix_kernel_panic_in_xt_qtaguid.patch" /tmp/droid_01.patch || true
+            apply_patch "$DROID_BASE/02.fix_restore%20cgroup%20file%20prefix%20handling%20.patch" /tmp/droid_02.patch || true
+          fi
 
-          # Build fix patches
-          FIX_BASE="https://raw.githubusercontent.com/ravindu644/Android-Kernel-Tutorials/main/patches"
-          FIX_PATCHES=(
-            "009.fix-Werror.patch"
-            "018.yylloc.patch"
-            "017.nuke_dirty_string.patch"
-          )
+          # Clang has no stpcpy builtin, GCC does not need (and must not get) one.
+          if [ "$KCC" = clang ]; then
+            echo "Applying: stpcpy fix for Clang"
+            python3 "$GITHUB_WORKSPACE/scripts/add_stpcpy_for_clang.py"
+          fi
 
-          for p in "${FIX_PATCHES[@]}"; do
-            echo "Downloading: $p"
-            curl -Lf -o ~/patches/"$p" "$FIX_BASE/$p" 2>/dev/null || { echo "  Download failed: $p"; continue; }
-            echo "Applying: $p"
-            patch -p1 --dry-run < ~/patches/"$p" 2>/dev/null && patch -p1 < ~/patches/"$p" \
-              || echo "  Patch $p skipped (already applied or not applicable)"
-          done
-
-          # Fix: add stpcpy implementation for Clang (GCC builtin not available in Clang)
-          echo "Applying: stpcpy fix"
-          printf '%s' 'd2l0aCBvcGVuKCdsaWIvc3RyaW5nLmMnLCAncicpIGFzIGY6CiAgICBjb250ZW50ID0gZi5yZWFkKCkKZnVuYyA9ICcnJwpjaGFyICpzdHBjcHkoY2hhciAqZGVzdCwgY29uc3QgY2hhciAqc3JjKQp7Cgl3aGlsZSAoKCpkZXN0KysgPSAqc3JjKyspICE9ICdcMCcpCgkJLyogbm90aGluZyAqLzsKCXJldHVybiAtLWRlc3Q7Cn0KRVhQT1JUX1NZTUJPTChzdHBjcHkpOwonJycKY29udGVudCA9IGNvbnRlbnQucmVwbGFjZSgnRVhQT1JUX1NZTUJPTChzdHJjcHkpOycsICdFWFBPUlRfU1lNQk9MKHN0cmNweSk7JyArIGZ1bmMpCndpdGggb3BlbignbGliL3N0cmluZy5jJywgJ3cnKSBhcyBmOgogICAgZi53cml0ZShjb250ZW50KQ==' | base64 -d > /tmp/add_stpcpy.py
-          python3 /tmp/add_stpcpy.py
-
-      - name: Vendor module compatibility fix
+      - name: Vendor module compatibility
         run: |
           cd ~/kernel_src
-          # Align vermagic with Mi 8 Q vendor modules (4.9.186-perf-g10af704)
-          sed -i 's/^CONFIG_LOCALVERSION=.*/CONFIG_LOCALVERSION="-perf-g10af704"/' arch/arm64/configs/dipper_user_defconfig
-          sed -i 's/^CONFIG_LOCALVERSION_AUTO=.*/CONFIG_LOCALVERSION_AUTO=n/' arch/arm64/configs/dipper_user_defconfig
-          grep -q '^CONFIG_LOCALVERSION=' arch/arm64/configs/dipper_user_defconfig || echo 'CONFIG_LOCALVERSION="-perf-g10af704"' >> arch/arm64/configs/dipper_user_defconfig
-          grep -q '^CONFIG_LOCALVERSION_AUTO=' arch/arm64/configs/dipper_user_defconfig || echo 'CONFIG_LOCALVERSION_AUTO=n' >> arch/arm64/configs/dipper_user_defconfig
-          grep 'CONFIG_LOCALVERSION' arch/arm64/configs/dipper_user_defconfig
-          # Downgrade symbol-CRC mismatch from fatal to warning so vendor modules load
-          echo 'aW1wb3J0IHN5cwpwYXRoID0gc3lzLmFyZ3ZbMV0Kd2l0aCBvcGVuKHBhdGgpIGFzIGY6CiAgICBsaW5lcyA9IGYucmVhZCgpLnNwbGl0KCdcbicpCnRyeToKICAgIGlkeCA9IGxpbmVzLmluZGV4KCdiYWRfdmVyc2lvbjonKQpleGNlcHQgVmFsdWVFcnJvcjoKICAgIHN5cy5leGl0KCdQQVRDSCBGQUlMOiBiYWRfdmVyc2lvbiBsYWJlbCBub3QgZm91bmQnKQpmb3IgaSBpbiByYW5nZShpZHggKyAxLCBsZW4obGluZXMpKToKICAgIGlmIGxpbmVzW2ldLnN0cmlwKCkgPT0gJ3JldHVybiAwOyc6CiAgICAgICAgbGluZXNbaV0gPSBsaW5lc1tpXS5yZXBsYWNlKCdyZXR1cm4gMDsnLCAncmV0dXJuIDE7JykKICAgICAgICB3aXRoIG9wZW4ocGF0aCwgJ3cnKSBhcyBmOgogICAgICAgICAgICBmLndyaXRlKCdcbicuam9pbihsaW5lcykpCiAgICAgICAgcHJpbnQoZidwYXRjaGVkIGtlcm5lbC9tb2R1bGUuYyBsaW5lIHtpKzF9OiByZXR1cm4gMCAtPiByZXR1cm4gMScpCiAgICAgICAgc3lzLmV4aXQoMCkKc3lzLmV4aXQoJ1BBVENIIEZBSUw6IHJldHVybiAwIG5vdCBmb3VuZCBhZnRlciBiYWRfdmVyc2lvbicpCg==' | base64 -d > /tmp/fix_crc.py
-          python3 /tmp/fix_crc.py kernel/module.c
-          # The Makefile aborts when its cc-option test for -fstack-protector-strong fails, and
-          # hides the compiler's real error. Keep the test as a diagnostic, don't abort on it;
-          # the verify step below still requires the symbols to be exported.
-          echo 'aW1wb3J0IHN5cwpwYXRoID0gc3lzLmFyZ3ZbMV0Kd2l0aCBvcGVuKHBhdGgpIGFzIGY6CiAgICB0ZXh0ID0gZi5yZWFkKCkKb2xkID0gKAogICAgImlmZGVmIHN0YWNrcC1uYW1lXG4iCiAgICAiICBpZmVxICgkKGNhbGwgY2Mtb3B0aW9uLCAkKHN0YWNrcC1mbGFnKSksKVxuIgogICAgIlx0QGVjaG8gQ2Fubm90IHVzZSBDT05GSUdfQ0NfU1RBQ0tQUk9URUNUT1JfJChzdGFja3AtbmFtZSk6IFxcXG4iCiAgICAiXHRcdCAgJChzdGFja3AtZmxhZykgbm90IHN1cHBvcnRlZCBieSBjb21waWxlciA+JjIgJiYgZXhpdCAxXG4iCiAgICAiICBlbmRpZlxuIgogICAgImVuZGlmXG4iCikKbmV3ID0gKAogICAgImlmZGVmIHN0YWNrcC1uYW1lXG4iCiAgICAiICBpZmVxICgkKGNhbGwgY2Mtb3B0aW9uLCAkKHN0YWNrcC1mbGFnKSksKVxuIgogICAgIlx0QGVjaG8gXCJzdGFja3A6IGNjLW9wdGlvbiB0ZXN0IGZvciAkKHN0YWNrcC1mbGFnKSBmYWlsZWQgdW5kZXIgLVdlcnJvcjsgc2hvd2luZyB0aGUgcmVhbCBlcnJvclwiXG4iCiAgICAiXHRAZWNobyBcInN0YWNrcDogQ0M9JChDQylcIlxuIgogICAgIlx0QGVjaG8gXCJzdGFja3A6IENQUEZMQUdTPSQoS0JVSUxEX0NQUEZMQUdTKSAkKENDX09QVElPTl9DRkxBR1MpXCJcbiIKICAgICJcdEAkKENDKSAtV2Vycm9yICQoS0JVSUxEX0NQUEZMQUdTKSAkKENDX09QVElPTl9DRkxBR1MpICQoc3RhY2twLWZsYWcpIC1jIC14IGMgL2Rldi9udWxsIC1vIC9kZXYvbnVsbDsgZWNobyBcInN0YWNrcDogZW1wdHktZmlsZSB0ZXN0IGV4aXQgY29kZSAkJD9cIlxuIgogICAgIlx0QGVjaG8gJ2ludCBmKGludCBuKSB7IGNoYXIgYlsxNl07IHJldHVybiBiW25dOyB9JyA+IC90bXAvc3RhY2twX3Rlc3QuY1xuIgogICAgIlx0QCQoQ0MpIC1XZXJyb3IgJChLQlVJTERfQ1BQRkxBR1MpICQoQ0NfT1BUSU9OX0NGTEFHUykgJChzdGFja3AtZmxhZykgLWMgL3RtcC9zdGFja3BfdGVzdC5jIC1vIC9kZXYvbnVsbDsgZWNobyBcInN0YWNrcDogcmVhbCBjb21waWxlIGV4aXQgY29kZSAkJD9cIlxuIgogICAgIiAgZW5kaWZcbiIKICAgICJlbmRpZlxuIgopCmlmIG9sZCBub3QgaW4gdGV4dDoKICAgIHN5cy5leGl0KCdQQVRDSCBGQUlMOiBzdGFjayBwcm90ZWN0b3IgY2hlY2sgYmxvY2sgbm90IGZvdW5kIGluIE1ha2VmaWxlJykKd2l0aCBvcGVuKHBhdGgsICd3JykgYXMgZjoKICAgIGYud3JpdGUodGV4dC5yZXBsYWNlKG9sZCwgbmV3LCAxKSkKcHJpbnQoJ3BhdGNoZWQgTWFrZWZpbGU6IHN0YWNrIHByb3RlY3RvciBjYy1vcHRpb24gY2hlY2sgbm8gbG9uZ2VyIGFib3J0cyB0aGUgYnVpbGQnKQo=' | base64 -d > /tmp/fix_stackp_check.py
-          python3 /tmp/fix_stackp_check.py Makefile
-          
-          # Commit all changes so setlocalversion does not append a dirty '+' to the vermagic
+          # Base the build on the config extracted from the shipped kernel binary.
+          # The published dipper_user_defconfig lacks several options the shipped
+          # kernel was built with (ANDROID_PARANOID_NETWORK, QTAGUID, KTRACE, ...).
+          cp "$GITHUB_WORKSPACE/config/dipper_stock.config" arch/arm64/configs/dipper_stock_defconfig
+          sed -i "s/^CONFIG_LOCALVERSION=.*/CONFIG_LOCALVERSION=\"$VENDOR_LOCALVERSION\"/; s/^CONFIG_LOCALVERSION_AUTO=.*/CONFIG_LOCALVERSION_AUTO=n/" \
+            arch/arm64/configs/dipper_stock_defconfig
+          grep -E '^CONFIG_LOCALVERSION' arch/arm64/configs/dipper_stock_defconfig
+
+          # The vendor .ko files were built against the stock kernel, so their symbol
+          # CRCs do not match a rebuilt kernel. Keep the warning, drop the refusal.
+          python3 "$GITHUB_WORKSPACE/scripts/patch_module_crc_check.py" kernel/module.c
+
+          # The Makefile aborts when its cc-option test for -fstack-protector-strong
+          # fails, and hides the compiler's real error. Keep that test as a diagnostic.
+          python3 "$GITHUB_WORKSPACE/scripts/patch_stackp_check.py" Makefile
+
           git add -A
-          git -c user.name=builder -c user.email=builder@local commit -q -m "vendor compat patches" || true
+          git -c user.name=builder -c user.email=builder@local commit -q -m "build patches"
           git log --oneline -1
-      - name: Copy config fragments
+
+      - name: Configure
         run: |
           cd ~/kernel_src
-          mkdir -p arch/arm64/configs
-          cp "$GITHUB_WORKSPACE/config/droidspaces.config" arch/arm64/configs/
-          cp "$GITHUB_WORKSPACE/config/custom.config" arch/arm64/configs/
-          echo "Config files in arch/arm64/configs/:"
-          ls -la arch/arm64/configs/ | grep -E "droidspaces|custom|dipper"
+          export PATH="$HOME/toolchains/aarch64-linaro-7.5/bin:$PATH"
+          build_options=(ARCH=arm64 HOSTCC=gcc CROSS_COMPILE=aarch64-linux-gnu- O="$HOME/kernel_src/out")
+
+          make "${build_options[@]}" dipper_stock_defconfig
+          if [ "$PROFILE" = droidspaces ]; then
+            cp "$GITHUB_WORKSPACE/config/droidspaces.config" "$GITHUB_WORKSPACE/config/custom.config" arch/arm64/configs/
+            make "${build_options[@]}" dipper_stock_defconfig droidspaces.config custom.config
+          fi
+          make "${build_options[@]}" olddefconfig
+
+          echo "=== options that differ from the shipped config ==="
+          diff <(grep -E '^(CONFIG_[A-Z0-9_]+=|# CONFIG_[A-Z0-9_]+ is not set)' "$GITHUB_WORKSPACE/config/dipper_stock.config" | sort) \
+               <(grep -E '^(CONFIG_[A-Z0-9_]+=|# CONFIG_[A-Z0-9_]+ is not set)' out/.config | sort) \
+               | grep -E '^[<>]' || echo "(none)"
 
       - name: Build kernel
         run: |
           cd ~/kernel_src
-          # Linaro first so aarch64-linux-gnu-* tools are found before Proton
-          export PATH="$HOME/toolchains/aarch64-linaro-7.5/bin:$HOME/toolchains/proton-12/bin:$HOME/toolchains:$PATH"
+          export PATH="$HOME/toolchains/aarch64-linaro-7.5/bin:$HOME/toolchains/proton-12/bin:$PATH"
           export LD_LIBRARY_PATH="$HOME/toolchains/proton-12/lib:$HOME/toolchains/proton-12/lib64:${LD_LIBRARY_PATH:-}"
 
-          # Shallow clone has no tags, so setlocalversion would append '+' to the
-          # release string. An empty LOCALVERSION (set, but empty) skips that path.
-          export LOCALVERSION=
-
-          # Remove Proton Clang's 'as' to force Clang integrated assembler
-          rm -f ~/toolchains/proton-12/bin/as
-
-          BUILD_OPTIONS=(
+          build_options=(
             -j"$(nproc)"
             ARCH=arm64
-            CC=clang
             HOSTCC=gcc
             CROSS_COMPILE=aarch64-linux-gnu-
-            CLANG_TRIPLE=aarch64-linux-gnu-
             LD=aarch64-linux-gnu-ld
             O="$HOME/kernel_src/out"
           )
+          if [ "$KCC" = clang ]; then
+            build_options+=(CC=clang CLANG_TRIPLE=aarch64-linux-gnu-)
+            # drop Proton's 'as' so Clang's integrated assembler is used
+            rm -f ~/toolchains/proton-12/bin/as
+          else
+            build_options+=(CC=aarch64-linux-gnu-gcc)
+          fi
 
-          echo "=== Generating .config ==="
-          make "${BUILD_OPTIONS[@]}" "$DEFCONFIG" droidspaces.config custom.config
+          # The shallow clone has no tags, so setlocalversion would append '+'.
+          # A LOCALVERSION that is set but empty skips that path.
+          export LOCALVERSION=
 
-          echo "=== Running olddefconfig ==="
-          make "${BUILD_OPTIONS[@]}" olddefconfig
-          echo "=== Stack protector: $(grep -E 'CONFIG_CC_STACKPROTECTOR' out/.config | tr '\n' ' ')"
+          echo "=== Building $(make "${build_options[@]}" kernelrelease | tail -1) ==="
+          make "${build_options[@]}" Image
 
-          echo "=== Kernel version: $(make "${BUILD_OPTIONS[@]}" kernelversion) ==="
-          echo "=== Compiling with $(nproc) threads ==="
-          make "${BUILD_OPTIONS[@]}" Image
-
-          # Copy output
           mkdir -p ~/output
           cp out/arch/arm64/boot/Image ~/output/
           cp out/.config ~/output/kernel.config
-
-          echo "=== Build complete ==="
+          cp out/System.map ~/output/
+          cp out/Module.symvers ~/output/
           ls -lh ~/output/
 
-      - name: Verify vendor module prerequisites
+      - name: Verify build
         run: |
           cd ~/kernel_src
           export PATH="$HOME/toolchains/aarch64-linaro-7.5/bin:$HOME/toolchains/proton-12/bin:$PATH"
           missing=
-          echo "=== release string ==="
-          cat out/include/generated/utsrelease.h
+          build_options=(ARCH=arm64 HOSTCC=gcc CROSS_COMPILE=aarch64-linux-gnu- O="$HOME/kernel_src/out")
+
+          release=$(sed -n 's/^#define UTS_RELEASE "\(.*\)"$/\1/p' out/include/generated/utsrelease.h)
+          expected="$(make "${build_options[@]}" kernelversion | tail -1)$VENDOR_LOCALVERSION"
+          echo "=== release: $release (vendor: $expected) ==="
+          [ "$release" = "$expected" ] || { echo "release string differs from vendor"; missing=1; }
+
           echo "=== stack protector ==="
           grep -E 'CONFIG_CC_STACKPROTECTOR' out/.config
-          if ! grep -q '^CONFIG_CC_STACKPROTECTOR_STRONG=y$' out/.config; then
-            echo "stack protector is not STRONG"; missing=1
-          fi
-          echo "=== module loader CRC patch ==="
-          grep -A3 '^bad_version:' kernel/module.c
+          grep -q '^CONFIG_CC_STACKPROTECTOR_STRONG=y$' out/.config || { echo "not STRONG"; missing=1; }
+
           echo "=== exports needed by vendor modules ==="
           aarch64-linux-gnu-nm out/vmlinux > ~/vmlinux.nm 2>/dev/null || llvm-nm out/vmlinux > ~/vmlinux.nm
-          wc -l ~/vmlinux.nm
           for sym in __stack_chk_fail __stack_chk_guard; do
-            if grep -q "__ksymtab_${sym}\$" ~/vmlinux.nm; then
-              echo "exported: $sym"
-            else
-              echo "NOT EXPORTED: $sym"; missing=1
-            fi
+            if grep -q "__ksymtab_${sym}\$" ~/vmlinux.nm; then echo "exported: $sym"
+            else echo "NOT EXPORTED: $sym"; missing=1; fi
           done
-          if [ -n "$missing" ]; then echo "vendor module prerequisites not met"; exit 1; fi
-          cp out/System.map ~/output/
 
-      - name: Upload System.map
+          [ -s out/Module.symvers ] || { echo "Module.symvers missing"; missing=1; }
+          [ -z "$missing" ] || { echo "verification failed"; exit 1; }
+
+      - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: dipper-kernel-sysmap
-          path: ~/output/System.map
+          name: dipper-${{ matrix.target }}
+          path: ~/output/
           retention-days: 30
-
-
-      - name: Upload kernel Image
-        uses: actions/upload-artifact@v4
-        with:
-          name: dipper-kernel-image
-          path: ~/output/Image
-          retention-days: 30
-
-      - name: Upload kernel config
-        uses: actions/upload-artifact@v4
-        with:
-          name: dipper-kernel-config
-          path: ~/output/kernel.config
-          retention-days: 30
-
-# re-register dispatch trigger (fork of Frrostless/dipper-kernel-builder)
