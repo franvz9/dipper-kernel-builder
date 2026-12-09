@@ -223,3 +223,4 @@ CONFIG_OVERLAY_FS=y
 2. 已备份原厂 boot.img
 3. 了解如何进入 fastboot 模式恢复
 4. 接受所有风险
+<!-- fork: franvz9, triggered workflow registration on 2026-12-09 -->
