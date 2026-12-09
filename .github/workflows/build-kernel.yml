@@ -150,7 +150,7 @@ jobs:
           rm -f ~/toolchains/proton-12/bin/as
 
           BUILD_OPTIONS=(
-            -j"\$(nproc)"
+            -j"$(nproc)"
             ARCH=arm64
             CC=clang
             HOSTCC=gcc
@@ -167,7 +167,7 @@ jobs:
           make "${BUILD_OPTIONS[@]}" olddefconfig
 
           echo "=== Kernel version: $(make "${BUILD_OPTIONS[@]}" kernelversion) ==="
-          echo "=== Compiling with \$(nproc) threads ==="
+          echo "=== Compiling with $(nproc) threads ==="
           make "${BUILD_OPTIONS[@]}" Image
 
           # Copy output
