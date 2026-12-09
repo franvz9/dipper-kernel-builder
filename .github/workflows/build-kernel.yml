@@ -142,6 +142,13 @@ jobs:
           # Downgrade symbol-CRC mismatch from fatal to warning so vendor modules load
           echo 'aW1wb3J0IHN5cwpwYXRoID0gc3lzLmFyZ3ZbMV0Kd2l0aCBvcGVuKHBhdGgpIGFzIGY6CiAgICBsaW5lcyA9IGYucmVhZCgpLnNwbGl0KCdcbicpCnRyeToKICAgIGlkeCA9IGxpbmVzLmluZGV4KCdiYWRfdmVyc2lvbjonKQpleGNlcHQgVmFsdWVFcnJvcjoKICAgIHN5cy5leGl0KCdQQVRDSCBGQUlMOiBiYWRfdmVyc2lvbiBsYWJlbCBub3QgZm91bmQnKQpmb3IgaSBpbiByYW5nZShpZHggKyAxLCBsZW4obGluZXMpKToKICAgIGlmIGxpbmVzW2ldLnN0cmlwKCkgPT0gJ3JldHVybiAwOyc6CiAgICAgICAgbGluZXNbaV0gPSBsaW5lc1tpXS5yZXBsYWNlKCdyZXR1cm4gMDsnLCAncmV0dXJuIDE7JykKICAgICAgICB3aXRoIG9wZW4ocGF0aCwgJ3cnKSBhcyBmOgogICAgICAgICAgICBmLndyaXRlKCdcbicuam9pbihsaW5lcykpCiAgICAgICAgcHJpbnQoZidwYXRjaGVkIGtlcm5lbC9tb2R1bGUuYyBsaW5lIHtpKzF9OiByZXR1cm4gMCAtPiByZXR1cm4gMScpCiAgICAgICAgc3lzLmV4aXQoMCkKc3lzLmV4aXQoJ1BBVENIIEZBSUw6IHJldHVybiAwIG5vdCBmb3VuZCBhZnRlciBiYWRfdmVyc2lvbicpCg==' | base64 -d > /tmp/fix_crc.py
           python3 /tmp/fix_crc.py kernel/module.c
+          # Export __stack_chk_fail/__stack_chk_guard for vendor modules
+          sed -i 's/^# CONFIG_CC_STACKPROTECTOR.*/CONFIG_CC_STACKPROTECTOR=y/' arch/arm64/configs/dipper_user_defconfig
+          grep -q '^CONFIG_CC_STACKPROTECTOR=y' arch/arm64/configs/dipper_user_defconfig || echo 'CONFIG_CC_STACKPROTECTOR=y' >> arch/arm64/configs/dipper_user_defconfig
+          # Commit all changes so setlocalversion does not append a dirty '+' to the vermagic
+          git add -A
+          git -c user.name=builder -c user.email=builder@local commit -q -m "vendor compat patches" || true
+          git log --oneline -1
       - name: Copy config fragments
         run: |
           cd ~/kernel_src
