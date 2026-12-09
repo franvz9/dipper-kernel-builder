@@ -84,7 +84,9 @@ jobs:
         run: |
           git clone --depth=1 -b "$KERNEL_BRANCH" \
             https://github.com/MiCode/Xiaomi_Kernel_OpenSource.git ~/kernel_src
-          echo "Kernel version: $(make -C ~/kernel_src kernelrelease 2>/dev/null | tail -1)"
+          # No in-tree make here: it leaves generated files in the source tree and
+          # every later O= build then refuses it as "not clean".
+          echo "Kernel version: $(grep -E '^(VERSION|PATCHLEVEL|SUBLEVEL) ' ~/kernel_src/Makefile | awk '{print $3}' | paste -sd. -)"
 
       - name: Apply source patches
         run: |
